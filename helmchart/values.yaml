@@ -6,12 +6,12 @@ image:
   pullPolicy: IfNotPresent
 
 service:
-  type: LoadBalancer
+  type: ClusterIP
   port: 80
   targetPort: 8080
 
 ingress:
-  enabled: false
+  enabled: true
   className: nginx
   host: docker-pj.local
 
