@@ -69,5 +69,40 @@ podTemplate(containers: [
                 sh "ls -l ${appname}.yaml"
             }
         }
+
+        stage('Update GitOps') {
+            withCredentials([usernamePassword(credentialsId: 'github-creds', usernameVariable: 'GIT_USER', passwordVariable: 'GIT_TOKEN')]) {
+                container('jnlp') {
+                    echo "Cloning GitOps repo and setting image tag to ${apptag}..."
+                    sh '''
+                        rm -rf gitops
+                        git clone https://$GIT_USER:$GIT_TOKEN@github.com/AmirToledano/gitops.git gitops
+                        for ENV in dev qa prd; do
+                            sed -i 's/tag: .*/tag: "'"$BUILD_NUMBER"'"/' gitops/docker-pj/helmchart/env/$ENV/values.yaml
+                        done
+                    '''
+                }
+                container('helm') {
+                    echo "Validating Helm values for each environment..."
+                    sh '''
+                        for ENV in dev qa prd; do
+                            helm template docker-pj gitops/docker-pj/helmchart -f gitops/docker-pj/helmchart/env/$ENV/values.yaml > /dev/null
+                            echo "$ENV: OK"
+                        done
+                    '''
+                }
+                container('jnlp') {
+                    echo "Pushing new tag to GitOps repo..."
+                    sh '''
+                        cd gitops
+                        git config user.name "Jenkins"
+                        git config user.email "jenkins@docker-pj.local"
+                        git add docker-pj/helmchart/env/
+                        git commit -m "docker-pj: update image tag to $BUILD_NUMBER [skip ci]" || echo "Nothing to commit"
+                        git push https://$GIT_USER:$GIT_TOKEN@github.com/AmirToledano/gitops.git HEAD:main
+                    '''
+                }
+            }
+        }
     }
 }
