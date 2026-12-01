@@ -10,7 +10,7 @@ optionally a Shared Libraries repo - see [Status vs. official requirements](#sta
 ## Project roadmap - all 5 steps complete and verified
 
 1. **App + Docker** - `app.py`, `Dockerfile`, `requirements.txt`, local image build. ✅
-2. **Docker Hub** - image pushed to `amirtoledano/docker-pj` (tags `latest`, `v1`, and a tag per Jenkins build number). ✅
+2. **Docker Hub** - image pushed to `amirtoledano/docker-pj` (tags `latest`, `v1`, and a numbered version tag per pipeline run - see "Image versioning" below). ✅
 3. **Manual Kubernetes run** - deployed by hand on minikube (`kubectl run` / raw manifest) before the Helm chart existed. ✅
 4. **Helm Chart** - `helmchart/` with `Chart.yaml`, `values.yaml`, `templates/` (Deployment, Service, Ingress, ConfigMap). Ingress verified working end-to-end via `kubectl port-forward` + `curl -H "Host: docker-pj.local"`. ✅
 5. **Jenkins CI/CD pipeline** - triggered automatically on every commit (Poll SCM). ✅
@@ -30,11 +30,21 @@ Defined in `Jenkinsfile`. Runs as a Kubernetes pod with 4 containers
 (`jnlp`, `docker:dind`, `trivy`, `helm`) and does, on every commit:
 
 1. **Checkout** - pulls this repo.
-2. **FS Scan** (parallel with Build) - `trivy fs .` scans source + dependencies.
-3. **Build Image** - `docker build`, tagged with the Jenkins build number and `latest`.
-4. **Image Scan** - `trivy image` scans the built image before it's pushed.
-5. **Push** - `docker login` + `docker push` to Docker Hub (`amirtoledano/docker-pj`).
-6. **Deploy** - `helm template` (renders the chart; does not apply it to the cluster).
+2. **Calc Version** - reads the `VERSION` label of `amirtoledano/docker-pj:latest` on Docker Hub and adds 1 (see "Image versioning").
+3. **FS Scan** (parallel with Build) - `trivy fs .` scans source + dependencies.
+4. **Build Image** - one `docker build --build-arg VERSION=<n>` with two tags: `<n>` and `latest`.
+5. **Image Scan** - `trivy image` scans the built image before it's pushed.
+6. **Push** - `docker login` + `docker push` to Docker Hub (`amirtoledano/docker-pj`).
+7. **Deploy** - `helm template` (renders the chart; does not apply it to the cluster).
+8. **Update GitOps** - writes the new version into the `gitops` repo, and ArgoCD syncs it to the cluster.
+
+### Image versioning
+
+- The `Dockerfile` ends with `ARG VERSION=1` and `LABEL VERSION="${VERSION}"`, so every image carries its own version number.
+- The **Calc Version** stage pulls `latest` from Docker Hub, reads that label and adds 1. No image or no label -> starts from 1.
+- If that tag already exists on Docker Hub, it keeps counting up, so a published version is never overwritten.
+- Why not `BUILD_NUMBER`: if Jenkins is reinstalled, its build counter starts again from 1 and would overwrite old tags. Docker Hub is the source of truth for the last version.
+- Why the labels are at the end of the `Dockerfile`: the version changes on every build, and a changed `ARG`/`LABEL` invalidates the cache of every layer after it. At the end, all earlier layers (like `pip install`) stay cached.
 
 Job config: Pipeline script from SCM, Git, branch `*/main`, script path
 `Jenkinsfile`, Poll SCM `H/5 * * * *`. Docker Hub credentials stored in Jenkins

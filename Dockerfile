@@ -5,11 +5,6 @@
 # (relevant in step 2 when we push this to Docker Hub).
 FROM python:3.12-slim
 
-# Metadata only - doesn't affect the build, but good practice for
-# traceability once you have many images in a registry.
-LABEL maintainer="amir81358@gmail.com" \
-      description="DockerPJ step 1 - minimal Flask app for the DevOps learning project"
-
 # Everything from here on happens inside /app in the image's filesystem.
 WORKDIR /app
 
@@ -46,3 +41,16 @@ HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request,sys
 # `docker stop` or a Kubernetes Pod eviction) directly and shuts down
 # cleanly instead of being killed abruptly after a timeout.
 CMD ["python", "app.py"]
+
+# --- Metadata (kept LAST on purpose) ---
+# VERSION is passed by Jenkins: docker build --build-arg VERSION=<n>.
+# Jenkins reads this label from the "latest" image on Docker Hub and adds 1,
+# so the version keeps counting even if Jenkins is reinstalled and
+# BUILD_NUMBER starts again from 1.
+# Why at the end: every build has a new VERSION, and a changed ARG/LABEL
+# invalidates the cache of all the layers AFTER it. At the end, nothing
+# comes after it, so pip install and the other layers stay cached.
+ARG VERSION=1
+LABEL maintainer="amir81358@gmail.com" \
+      description="DockerPJ - minimal Flask app for the DevOps final project" \
+      VERSION="${VERSION}"

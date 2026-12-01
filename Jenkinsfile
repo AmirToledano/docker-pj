@@ -1,7 +1,7 @@
 def appname = "docker-pj"
 def repo = "amirtoledano"
 def appimage = "${repo}/${appname}"
-def apptag = "${env.BUILD_NUMBER}"
+def apptag = ""   // set in 'Calc Version': latest VERSION label on Docker Hub + 1
 
 podTemplate(containers: [
       containerTemplate(name: 'jnlp', image: 'jenkins/inbound-agent', ttyEnabled: true),
@@ -18,6 +18,26 @@ podTemplate(containers: [
             }
         }
 
+        stage('Calc Version') {
+            container('docker') {
+                echo "Waiting for Docker daemon to start..."
+                sh 'until docker info > /dev/null 2>&1; do sleep 1; done'
+
+                // Read the VERSION label of the newest image on Docker Hub and add 1.
+                // No image yet / no label -> start from 1.
+                // The while-loop never reuses a tag that already exists on Docker Hub,
+                // so a published version is never overwritten.
+                apptag = sh(returnStdout: true, script: """
+                    CURRENT=\$(docker pull -q ${appimage}:latest > /dev/null 2>&1 && docker inspect --format '{{ index .Config.Labels "VERSION" }}' ${appimage}:latest)
+                    CURRENT=\$(echo "\$CURRENT" | tr -cd '0-9')
+                    NEXT=\$(( \${CURRENT:-0} + 1 ))
+                    while docker manifest inspect ${appimage}:\$NEXT > /dev/null 2>&1; do NEXT=\$(( NEXT + 1 )); done
+                    echo \$NEXT
+                """).trim()
+                echo "New image version: ${apptag}"
+            }
+        }
+
         parallel(
             'FS Scan': {
                 stage('FS Scan') {
@@ -30,12 +50,9 @@ podTemplate(containers: [
             'Build': {
                 stage('Build Image') {
                     container('docker') {
-                        echo "Waiting for Docker daemon to start..."
-                        sleep 5
-
-                        echo "Building docker image..."
-                        sh "docker build -t ${appimage}:${apptag} ."
-                        sh "docker tag ${appimage}:${apptag} ${appimage}:latest"
+                        echo "Building docker image ${appimage}:${apptag}..."
+                        // One build, two tags: the version tag and latest
+                        sh "docker build --build-arg VERSION=${apptag} -t ${appimage}:${apptag} -t ${appimage}:latest ."
 
                         echo "Saving image to tarball for scanning..."
                         sh "docker save -o image.tar ${appimage}:${apptag}"
@@ -72,13 +89,14 @@ podTemplate(containers: [
 
         stage('Update GitOps') {
             withCredentials([usernamePassword(credentialsId: 'github-creds', usernameVariable: 'GIT_USER', passwordVariable: 'GIT_TOKEN')]) {
+              withEnv(["APP_VERSION=${apptag}"]) {
                 container('jnlp') {
                     echo "Cloning GitOps repo and setting image tag to ${apptag}..."
                     sh '''
                         rm -rf gitops
                         git clone https://$GIT_USER:$GIT_TOKEN@github.com/AmirToledano/gitops.git gitops
                         for ENV in dev qa prd; do
-                            sed -i 's/tag: .*/tag: "'"$BUILD_NUMBER"'"/' gitops/docker-pj/helmchart/env/$ENV/values.yaml
+                            sed -i 's/tag: .*/tag: "'"$APP_VERSION"'"/' gitops/docker-pj/helmchart/env/$ENV/values.yaml
                         done
                     '''
                 }
@@ -98,10 +116,11 @@ podTemplate(containers: [
                         git config user.name "Jenkins"
                         git config user.email "jenkins@docker-pj.local"
                         git add docker-pj/helmchart/env/
-                        git commit -m "docker-pj: update image tag to $BUILD_NUMBER [skip ci]" || echo "Nothing to commit"
+                        git commit -m "docker-pj: update image tag to $APP_VERSION [skip ci]" || echo "Nothing to commit"
                         git push https://$GIT_USER:$GIT_TOKEN@github.com/AmirToledano/gitops.git HEAD:main
                     '''
                 }
+              }
             }
         }
     }
