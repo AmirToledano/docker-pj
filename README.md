@@ -1,86 +1,118 @@
 # DockerPJ - End-to-End DevOps Practical Project
 
-A small Flask web app, containerized with Docker and deployed to Kubernetes
-through a Helm chart, with a fully automated Jenkins CI/CD pipeline.
+A small Flask web app, containerized with Docker, scanned and built by Jenkins,
+and deployed to Kubernetes by ArgoCD using GitOps.
 
-This repo is the **Code Repo** piece of a larger course assignment ("End-to-End
-DevOps Practical Exam") that also expects a GitOps repo, a Terraform repo, and
-optionally a Shared Libraries repo - see [Status vs. official requirements](#status-vs-official-requirements) below.
+This is the **Code Repo** of the course final project. The full project is 3 repos:
 
-## Project roadmap - all 5 steps complete and verified
+| Repo | What's in it |
+|---|---|
+| **docker-pj** (this repo) | App, `Dockerfile`, `Jenkinsfile`, Helm chart |
+| [gitops](https://github.com/AmirToledano/gitops) | Rendered manifests per department/environment + the ArgoCD ApplicationSet |
+| Terraform | EC2 `builder` server on AWS (separate repo, in progress) |
 
-1. **App + Docker** - `app.py`, `Dockerfile`, `requirements.txt`, local image build. ✅
-2. **Docker Hub** - image pushed to `amirtoledano/docker-pj` (tags `latest`, `v1`, and a numbered version tag per pipeline run - see "Image versioning" below). ✅
-3. **Manual Kubernetes run** - deployed by hand on minikube (`kubectl run` / raw manifest) before the Helm chart existed. ✅
-4. **Helm Chart** - `helmchart/` with `Chart.yaml`, `values.yaml`, `templates/` (Deployment, Service, Ingress, ConfigMap). Ingress verified working end-to-end via `kubectl port-forward` + `curl -H "Host: docker-pj.local"`. ✅
-5. **Jenkins CI/CD pipeline** - triggered automatically on every commit (Poll SCM). ✅
+## The flow, end to end
+
+```
+git push (this repo)
+  -> Jenkins (Poll SCM, every 5 min)
+       Calc Version -> (Trivy FS scan + docker build, in parallel) -> Trivy image scan -> docker push
+       -> helm template ./helmchart -f values-<env>.yaml --set image.tag=<version>
+       -> commit to gitops: systems/finance/<env>/docker-pj.yaml
+  -> ArgoCD (ApplicationSet in the gitops repo) sees the new commit
+  -> deploys it to the cluster, namespace "finance"
+```
+
+Jenkins never talks to the cluster. It only writes to Git; ArgoCD, inside the
+cluster, pulls from Git. Git is the single source of truth for what runs.
+
+## Repo structure
+
+```
+app.py               Flask app (/ and /health)
+requirements.txt     Python dependencies
+Dockerfile           Image build (non-root, HEALTHCHECK, VERSION label at the end)
+Jenkinsfile          CI/CD pipeline
+helmchart/
+  Chart.yaml
+  values.yaml        Defaults shared by all environments
+  values-dev.yaml    DEV:  1 replica, dev.docker-pj.local
+  values-qa.yaml     QA:   2 replicas, qa.docker-pj.local
+  values-prd.yaml    PRD:  3 replicas, prd.docker-pj.local
+  templates/         Deployment, Service, Ingress, ConfigMap
+```
 
 ## What the app does
 
 - Listens on port `8080` (configurable via the `APP_PORT` environment variable).
-- Every request to `/` returns a text message plus the container/Pod hostname
-  and the current UTC time - useful for proving Kubernetes is really
-  load-balancing across multiple replicas.
-- `/health` returns `{"status": "ok"}` - used as the liveness/readiness probe
-  in the Helm Deployment template.
+- `/` returns a message plus the Pod hostname and the current UTC time - useful
+  for seeing Kubernetes load-balance across replicas.
+- `/health` returns `{"status": "ok"}` - used by the readiness/liveness probes.
 
 ## CI/CD pipeline (Jenkins)
 
-Defined in `Jenkinsfile`. Runs as a Kubernetes pod with 4 containers
-(`jnlp`, `docker:dind`, `trivy`, `helm`) and does, on every commit:
+Defined in `Jenkinsfile`. Every build runs in a fresh Kubernetes pod with 4
+containers: `jnlp` (git), `docker` (docker-in-docker: build/push), `trivy`
+(scans), `helm` (render).
 
-1. **Checkout** - pulls this repo.
-2. **Calc Version** - reads the `VERSION` label of `amirtoledano/docker-pj:latest` on Docker Hub and adds 1 (see "Image versioning").
-3. **FS Scan** (parallel with Build) - `trivy fs .` scans source + dependencies.
-4. **Build Image** - one `docker build --build-arg VERSION=<n>` with two tags: `<n>` and `latest`.
-5. **Image Scan** - `trivy image` scans the built image before it's pushed.
-6. **Push** - `docker login` + `docker push` to Docker Hub (`amirtoledano/docker-pj`).
-7. **Deploy** - `helm template` (renders the chart; does not apply it to the cluster).
-8. **Update GitOps** - writes the new version into the `gitops` repo, and ArgoCD syncs it to the cluster.
+1. **checkout** - pulls this repo.
+2. **Calc Version** - next image version (see "Image versioning").
+3. **FS Scan** (parallel with Build) - `trivy fs .` scans the source and dependencies.
+4. **Build Image** - one `docker build --build-arg VERSION=<n>` with two tags: `<n>` and `latest`. Then `docker save` to a tar file for the scan.
+5. **Image Scan** - `trivy image --input image.tar` scans the image before it is pushed.
+6. **push** - `docker login` (Jenkins credential `dockerhub-creds`) + `docker push` of both tags.
+7. **Deploy (GitOps)** - clones the gitops repo (credential `github-creds`), renders
+   the chart with `helm template` for the target environment and writes it to
+   `systems/finance/<env>/docker-pj.yaml`. Commits and pushes only if the file changed.
+
+### Environments and promotion
+
+- The job has one parameter: `ENV` (`dev` / `qa` / `prd`).
+- **Every commit deploys to `dev` automatically** (Poll SCM runs with the default, `dev`).
+- **qa / prd are a human decision**: Jenkins -> docker-pj -> *Build with Parameters* -> pick the environment.
+  The machine does the rest. "Humans decide, machines execute."
+- Each environment gets its own values file (`-f values-<env>.yaml`): replicas, Ingress host, message.
+- The lab has one cluster and the namespace is the department, so ArgoCD deploys
+  only `dev` (see the gitops repo README). qa/prd files are still rendered and
+  versioned in Git, ready for a cluster per environment.
 
 ### Image versioning
 
 - The `Dockerfile` ends with `ARG VERSION=1` and `LABEL VERSION="${VERSION}"`, so every image carries its own version number.
-- The **Calc Version** stage pulls `latest` from Docker Hub, reads that label and adds 1. No image or no label -> starts from 1.
+- **Calc Version** pulls `latest` from Docker Hub, reads that label and adds 1. No image or no label -> starts from 1.
 - If that tag already exists on Docker Hub, it keeps counting up, so a published version is never overwritten.
 - Why not `BUILD_NUMBER`: if Jenkins is reinstalled, its build counter starts again from 1 and would overwrite old tags. Docker Hub is the source of truth for the last version.
 - Why the labels are at the end of the `Dockerfile`: the version changes on every build, and a changed `ARG`/`LABEL` invalidates the cache of every layer after it. At the end, all earlier layers (like `pip install`) stay cached.
 
-Job config: Pipeline script from SCM, Git, branch `*/main`, script path
-`Jenkinsfile`, Poll SCM `H/5 * * * *`. Docker Hub credentials stored in Jenkins
-as `dockerhub-creds`.
+### Job setup (one time)
+
+Pipeline job `docker-pj`: *Pipeline script from SCM*, Git, branch `*/main`,
+script path `Jenkinsfile`. The Poll SCM trigger and the `ENV` parameter are
+defined in the `Jenkinsfile` itself (`properties`), so they are created on the
+first run. Credentials in Jenkins: `dockerhub-creds`, `github-creds`.
 
 ## Run it locally (no Docker)
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate
 pip install -r requirements.txt
 python app.py
+curl localhost:8080
 ```
-
-Then open http://localhost:8080 (or `curl localhost:8080`).
 
 ## Build and run with Docker
 
 ```bash
 docker build . -t amirtoledano/docker-pj
 docker run --rm -p 8080:8080 amirtoledano/docker-pj
-```
-
-## Deploy with Helm
-
-```bash
-helm upgrade --install docker-pj ./helmchart
-kubectl port-forward svc/docker-pj 8080:8080 &
 curl localhost:8080
 ```
 
-With Ingress enabled (`ingress.enabled: true` in `values.yaml`):
+## See what Jenkins writes to the gitops repo
 
 ```bash
-kubectl port-forward -n ingress-nginx svc/ingress-nginx-controller 8080:80 &
-curl -H "Host: docker-pj.local" http://localhost:8080
+helm template docker-pj ./helmchart -f ./helmchart/values-dev.yaml --set image.tag=4
 ```
 
 ## Environment variables
@@ -90,31 +122,16 @@ curl -H "Host: docker-pj.local" http://localhost:8080
 | `APP_PORT`    | `8080`                                    | Port the Flask app listens on         |
 | `APP_MESSAGE` | `Hello from my DevOps learning project!`  | Message shown on the `/` endpoint     |
 
-## Status vs. official requirements
+In Kubernetes both come from the chart's ConfigMap (`envFrom`), so they change
+without rebuilding the image.
 
-The course's official exam document describes a larger setup than this repo
-alone covers. Honest status as of now:
+## Notes
 
-| Requirement (per exam doc) | Status |
-|---|---|
-| Code Repo (app + Dockerfile + Jenkinsfile + Helm chart) | ✅ Done - this repo |
-| Docker Hub image | ✅ Done |
-| Jenkins: lint/security scan + build + push | ✅ Done (Trivy FS scan + image scan) |
-| Git Flow (`main` + `dev` + feature branches, no direct push to `main`) | ❌ Not yet - everything so far was pushed straight to `main` |
-| GitOps repo (separate repo, ArgoCD, dev/qa/prd environments) | ❌ Not started |
-| Terraform repo (EC2 provisioning) | ❓ Exam doc implies this may have already been submitted separately - needs confirmation |
-| Official app (Flask + boto3 showing EC2/VPC/LB/AMI) vs. this simple app | ❓ Unclear whether the simple app here is sufficient or must be replaced - needs confirmation from the instructor |
-| Shared Libraries repo | ⚪ Marked optional in the exam doc |
-
-The two `❓` items are blocked on clarification from the instructor and could
-change how this repo is structured, so they're intentionally not guessed at
-here.
-
-## Notes / assumptions
-
-- **Port 8080** was chosen because it doesn't require root privileges inside
-  the container and is a common convention for containerized web apps.
-- Kubernetes testing was done on **minikube** (driver: docker); the internal
-  cluster IP isn't reachable directly from a WSL2 host, so all
-  Service/Ingress checks use `kubectl port-forward` rather than
-  `minikube service` or a direct `curl` to the cluster IP.
+- **Port 8080**: above 1024, so the app runs as a non-root user. The Service
+  exposes port 80 and forwards to 8080.
+- Tested on **minikube** (docker driver, WSL2). The cluster IP isn't reachable
+  from WSL2, so Ingress checks use a port-forward to the ingress controller:
+  ```bash
+  kubectl port-forward -n ingress-nginx svc/ingress-nginx-controller 8080:80 &
+  curl -H "Host: dev.docker-pj.local" http://localhost:8080
+  ```

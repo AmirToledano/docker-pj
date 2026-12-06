@@ -1,0 +1,9 @@
+# PRD environment - only what is different from values.yaml.
+# Jenkins renders: helm template docker-pj ./helmchart -f values-prd.yaml --set image.tag=<version>
+replicaCount: 3
+
+ingress:
+  host: prd.docker-pj.local
+
+config:
+  appMessage: "Hello from docker-pj - PRD environment (deployed by ArgoCD)"

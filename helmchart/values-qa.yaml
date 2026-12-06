@@ -1,0 +1,9 @@
+# QA environment - only what is different from values.yaml.
+# Jenkins renders: helm template docker-pj ./helmchart -f values-qa.yaml --set image.tag=<version>
+replicaCount: 2
+
+ingress:
+  host: qa.docker-pj.local
+
+config:
+  appMessage: "Hello from docker-pj - QA environment (deployed by ArgoCD)"

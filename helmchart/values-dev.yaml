@@ -1,0 +1,9 @@
+# DEV environment - only what is different from values.yaml.
+# Jenkins renders: helm template docker-pj ./helmchart -f values-dev.yaml --set image.tag=<version>
+replicaCount: 1
+
+ingress:
+  host: dev.docker-pj.local
+
+config:
+  appMessage: "Hello from docker-pj - DEV environment (deployed by ArgoCD)"

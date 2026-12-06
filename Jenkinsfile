@@ -1,7 +1,26 @@
-def appname = "docker-pj"
-def repo = "amirtoledano"
-def appimage = "${repo}/${appname}"
-def apptag = ""   // set in 'Calc Version': latest VERSION label on Docker Hub + 1
+// docker-pj CI/CD:
+//   checkout -> version -> scan + build (parallel) -> image scan -> push to Docker Hub
+//   -> render the Helm chart into the gitops repo: systems/<department>/<env>/<appname>.yaml
+// ArgoCD (gitops repo, ApplicationSet/systems-manifests.yaml) deploys that file to the cluster.
+
+properties([
+    parameters([
+        choice(name: 'ENV', choices: ['dev', 'qa', 'prd'],
+               description: 'Every commit deploys to dev automatically. qa/prd: a person picks them here with "Build with Parameters".')
+    ]),
+    // Poll SCM is set here, in code. properties() replaces the job's settings,
+    // so a trigger that is only set in the job UI would be removed.
+    pipelineTriggers([pollSCM('H/5 * * * *')])
+])
+
+def appname    = "docker-pj"
+def repo       = "amirtoledano"                 // Docker Hub user
+def appimage   = "${repo}/${appname}"
+def apptag     = ""                             // set in 'Calc Version': latest VERSION label on Docker Hub + 1
+def department = "finance"                      // gitops folder AND Kubernetes namespace
+def envName    = params.ENV ?: 'dev'            // the very first run has no parameters yet -> dev
+def gitopsRepo = "github.com/AmirToledano/gitops.git"
+def gitopsFile = "systems/${department}/${envName}/${appname}.yaml"
 
 podTemplate(containers: [
       containerTemplate(name: 'jnlp', image: 'jenkins/inbound-agent', ttyEnabled: true),
@@ -34,7 +53,7 @@ podTemplate(containers: [
                     while docker manifest inspect ${appimage}:\$NEXT > /dev/null 2>&1; do NEXT=\$(( NEXT + 1 )); done
                     echo \$NEXT
                 """).trim()
-                echo "New image version: ${apptag}"
+                echo "New image version: ${apptag} (target: ${department}/${envName})"
             }
         }
 
@@ -79,48 +98,46 @@ podTemplate(containers: [
             }
         }
 
-        stage('Deploy') {
-            container('helm') {
-                echo "Generating Helm template..."
-                sh "helm template ${appname} ./helmchart > ${appname}.yaml"
-                sh "ls -l ${appname}.yaml"
-            }
-        }
-
-        stage('Update GitOps') {
+        // GitOps: Jenkins never touches the cluster. It writes the rendered manifests
+        // to the gitops repo, and ArgoCD (inside the cluster) pulls them from there.
+        stage('Deploy (GitOps)') {
             withCredentials([usernamePassword(credentialsId: 'github-creds', usernameVariable: 'GIT_USER', passwordVariable: 'GIT_TOKEN')]) {
-              withEnv(["APP_VERSION=${apptag}"]) {
+                // 1. jnlp has git: clone the gitops repo
                 container('jnlp') {
-                    echo "Cloning GitOps repo and setting image tag to ${apptag}..."
-                    sh '''
+                    echo "Cloning the gitops repo..."
+                    sh """
                         rm -rf gitops
-                        git clone https://$GIT_USER:$GIT_TOKEN@github.com/AmirToledano/gitops.git gitops
-                        for ENV in dev qa prd; do
-                            sed -i 's/tag: .*/tag: "'"$APP_VERSION"'"/' gitops/docker-pj/helmchart/env/$ENV/values.yaml
-                        done
-                    '''
+                        git clone https://\$GIT_USER:\$GIT_TOKEN@${gitopsRepo} gitops
+                        mkdir -p gitops/systems/${department}/${envName}
+                    """
                 }
+                // 2. helm container: render the chart with this environment's values + the new tag.
+                //    The output is plain Kubernetes YAML (Deployment, Service, Ingress, ConfigMap).
                 container('helm') {
-                    echo "Validating Helm values for each environment..."
-                    sh '''
-                        for ENV in dev qa prd; do
-                            helm template docker-pj gitops/docker-pj/helmchart -f gitops/docker-pj/helmchart/env/$ENV/values.yaml > /dev/null
-                            echo "$ENV: OK"
-                        done
-                    '''
+                    echo "Rendering the chart for ${envName} into ${gitopsFile}..."
+                    sh """
+                        helm template ${appname} ./helmchart \\
+                            -f ./helmchart/values-${envName}.yaml \\
+                            --set image.tag=${apptag} \\
+                            > gitops/${gitopsFile}
+                    """
                 }
+                // 3. jnlp: commit + push only that one file
                 container('jnlp') {
-                    echo "Pushing new tag to GitOps repo..."
-                    sh '''
+                    echo "Pushing ${gitopsFile} to the gitops repo..."
+                    sh """
                         cd gitops
                         git config user.name "Jenkins"
                         git config user.email "jenkins@docker-pj.local"
-                        git add docker-pj/helmchart/env/
-                        git commit -m "docker-pj: update image tag to $APP_VERSION [skip ci]" || echo "Nothing to commit"
-                        git push https://$GIT_USER:$GIT_TOKEN@github.com/AmirToledano/gitops.git HEAD:main
-                    '''
+                        git add ${gitopsFile}
+                        if git diff --cached --quiet; then
+                            echo "No changes in ${gitopsFile} - nothing to deploy"
+                            exit 0
+                        fi
+                        git commit -m "Deploy ${appimage}:${apptag} to ${department}/${envName} [skip ci]"
+                        git push origin HEAD:main
+                    """
                 }
-              }
             }
         }
     }
