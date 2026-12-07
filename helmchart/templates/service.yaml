@@ -5,7 +5,9 @@ metadata:
   labels:
     app: {{ .Release.Name }}
 spec:
-  type: {{ if .Values.ingress.enabled }}ClusterIP{{ else }}{{ .Values.service.type }}{{ end }}
+  # The Service type is decided in one place only: values.yaml (default ClusterIP,
+  # because traffic from outside comes in through the Ingress).
+  type: {{ .Values.service.type }}
   selector:
     app: {{ .Release.Name }}
   ports:

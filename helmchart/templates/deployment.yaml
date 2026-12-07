@@ -13,6 +13,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}
+      annotations:
+        # A hash of the ConfigMap: when the config changes, the hash changes,
+        # the pod template changes, and Kubernetes rolls the pods so they read
+        # the new values (pods don't re-read a ConfigMap by themselves).
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       containers:
         - name: {{ .Chart.Name }}
