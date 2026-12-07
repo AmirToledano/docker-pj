@@ -54,7 +54,10 @@ helmchart/
 
 Defined in `Jenkinsfile`. Every build runs in a fresh Kubernetes pod with 4
 containers: `jnlp` (git), `docker` (docker-in-docker: build/push), `trivy`
-(scans), `helm` (render).
+(scans), `helm` (render). Tool images are pinned (`docker:27-dind`,
+`alpine/helm:3.16.3`) so a new tool release can't break the pipeline; Trivy stays on
+`latest` on purpose, to always have the newest scanner. Only one build runs at a
+time (`disableConcurrentBuilds`), so two builds never push to gitops together.
 
 1. **checkout** - pulls this repo.
 2. **Calc Version** - next image version (see "Image versioning").
@@ -141,6 +144,9 @@ without rebuilding the image.
 
 ## Notes
 
+- **Helm chart:** the Service type comes only from `values.yaml` (`ClusterIP`; outside
+  traffic enters through the Ingress). The Deployment has a `checksum/config` annotation
+  (hash of the ConfigMap), so a config change rolls the pods and they read the new values.
 - **Port 8080**: above 1024, so the app runs as a non-root user. The Service
   exposes port 80 and forwards to 8080.
 - The Dockerfile starts with `apt-get upgrade` so the image includes the base OS security fixes (needed by the Trivy gate).

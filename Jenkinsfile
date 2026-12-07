@@ -10,7 +10,9 @@ properties([
     ]),
     // Poll SCM is set here, in code. properties() replaces the job's settings,
     // so a trigger that is only set in the job UI would be removed.
-    pipelineTriggers([pollSCM('H/5 * * * *')])
+    pipelineTriggers([pollSCM('H/5 * * * *')]),
+    // One build at a time: two builds pushing to the gitops repo together would conflict
+    disableConcurrentBuilds()
 ])
 
 def appname    = "docker-pj"
@@ -24,9 +26,9 @@ def gitopsFile = "systems/${department}/${envName}/${appname}.yaml"
 
 podTemplate(containers: [
       containerTemplate(name: 'jnlp', image: 'jenkins/inbound-agent', ttyEnabled: true),
-      containerTemplate(name: 'docker', image: 'docker:dind', ttyEnabled: true, privileged: true),
+      containerTemplate(name: 'docker', image: 'docker:27-dind', ttyEnabled: true, privileged: true),
       containerTemplate(name: 'trivy', image: 'aquasec/trivy:latest', command: 'cat', ttyEnabled: true),
-      containerTemplate(name: 'helm', image: 'alpine/helm:latest', command: 'cat', ttyEnabled: true)
+      containerTemplate(name: 'helm', image: 'alpine/helm:3.16.3', command: 'cat', ttyEnabled: true)
   ])
   {
     node(POD_LABEL) {
