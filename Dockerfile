@@ -5,6 +5,13 @@
 # (relevant in step 2 when we push this to Docker Hub).
 FROM python:3.12-slim
 
+# Install the latest security fixes for the base image's OS packages.
+# Jenkins blocks the push when Trivy finds a HIGH/CRITICAL vulnerability
+# that already has a fix, so the image must include those fixes.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
+
 # Everything from here on happens inside /app in the image's filesystem.
 WORKDIR /app
 
@@ -13,7 +20,8 @@ WORKDIR /app
 # if you later change app.py but not requirements.txt, Docker reuses the
 # cached "pip install" layer instead of re-downloading Flask every build.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+ && pip install --no-cache-dir -r requirements.txt
 
 # Now copy the actual application code.
 COPY app.py .

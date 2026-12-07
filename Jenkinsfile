@@ -30,6 +30,7 @@ podTemplate(containers: [
   ])
   {
     node(POD_LABEL) {
+      try {
         stage('checkout') {
             container('jnlp') {
               sh '/usr/bin/git config --global http.sslVerify false'
@@ -62,7 +63,8 @@ podTemplate(containers: [
                 stage('FS Scan') {
                     container('trivy') {
                         echo "Running Trivy File System scan..."
-                        sh "trivy fs ."
+                        // Quality gate: fail on HIGH/CRITICAL vulnerabilities that have a fix
+                        sh "trivy fs --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ."
                     }
                 }
             },
@@ -83,7 +85,32 @@ podTemplate(containers: [
         stage('Image Scan') {
             container('trivy') {
                 echo "Running Trivy Image scan..."
-                sh "trivy image --input image.tar"
+                // Quality gate: a HIGH/CRITICAL vulnerability that has a fix stops the build here,
+                // so a vulnerable image is never pushed.
+                sh "trivy image --input image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1"
+            }
+        }
+
+        // Smoke test: run the new image and call /health before it is pushed.
+        // An image that does not start never reaches Docker Hub or gitops.
+        stage('Smoke Test') {
+            container('docker') {
+                sh """
+                    docker rm -f smoke > /dev/null 2>&1 || true
+                    docker run -d --name smoke ${appimage}:${apptag}
+                    for i in \$(seq 1 15); do
+                        if docker exec smoke python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"; then
+                            echo "Smoke test passed: /health answered"
+                            docker rm -f smoke
+                            exit 0
+                        fi
+                        sleep 2
+                    done
+                    echo "Smoke test FAILED: /health did not answer"
+                    docker logs smoke
+                    docker rm -f smoke
+                    exit 1
+                """
             }
         }
 
@@ -140,5 +167,26 @@ podTemplate(containers: [
                 }
             }
         }
+
+        notifySlack('good', "docker-pj build #${env.BUILD_NUMBER} OK: image ${appimage}:${apptag} deployed to ${department}/${envName}")
+      } catch (err) {
+        notifySlack('danger', "docker-pj build #${env.BUILD_NUMBER} FAILED: ${env.BUILD_URL}console")
+        throw err   // keep the build red
+      }
+    }
+}
+
+// Slack message at the end of every build: green on success, red on failure.
+// The webhook URL is a Jenkins credential (Secret text, id "slack-webhook"), never in the code.
+// If it is missing, the build still passes - Slack is a notification, not a gate.
+def notifySlack(String color, String text) {
+    try {
+        withCredentials([string(credentialsId: 'slack-webhook', variable: 'SLACK_URL')]) {
+            container('jnlp') {
+                sh """curl -sf -X POST -H 'Content-type: application/json' --data '{"attachments":[{"color":"${color}","text":"${text}"}]}' "\$SLACK_URL" """
+            }
+        }
+    } catch (e) {
+        echo "Slack notification skipped: ${e}"
     }
 }

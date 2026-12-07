@@ -9,14 +9,15 @@ This is the **Code Repo** of the course final project. The full project is 3 rep
 |---|---|
 | **docker-pj** (this repo) | App, `Dockerfile`, `Jenkinsfile`, Helm chart |
 | [gitops](https://github.com/AmirToledano/gitops) | Rendered manifests per department/environment + the ArgoCD ApplicationSet |
-| Terraform | EC2 `builder` server on AWS (separate repo, in progress) |
+| [terraform-builder](https://github.com/AmirToledano/terraform-builder) | EC2 `builder` server on AWS: Docker + the app, installed and checked automatically |
 
 ## The flow, end to end
 
 ```
 git push (this repo)
   -> Jenkins (Poll SCM, every 5 min)
-       Calc Version -> (Trivy FS scan + docker build, in parallel) -> Trivy image scan -> docker push
+       Calc Version -> (Trivy FS scan + docker build, in parallel) -> Trivy image scan
+       -> smoke test -> docker push
        -> helm template ./helmchart -f values-<env>.yaml --set image.tag=<version>
        -> commit to gitops: systems/finance/<env>/docker-pj.yaml
   -> ArgoCD (ApplicationSet in the gitops repo) sees the new commit
@@ -57,13 +58,26 @@ containers: `jnlp` (git), `docker` (docker-in-docker: build/push), `trivy`
 
 1. **checkout** - pulls this repo.
 2. **Calc Version** - next image version (see "Image versioning").
-3. **FS Scan** (parallel with Build) - `trivy fs .` scans the source and dependencies.
+3. **FS Scan** (parallel with Build) - `trivy fs` scans the source and dependencies. **Quality gate:** fails on HIGH/CRITICAL vulnerabilities that have a fix.
 4. **Build Image** - one `docker build --build-arg VERSION=<n>` with two tags: `<n>` and `latest`. Then `docker save` to a tar file for the scan.
-5. **Image Scan** - `trivy image --input image.tar` scans the image before it is pushed.
-6. **push** - `docker login` (Jenkins credential `dockerhub-creds`) + `docker push` of both tags.
-7. **Deploy (GitOps)** - clones the gitops repo (credential `github-creds`), renders
+5. **Image Scan** - `trivy image --input image.tar` scans the image before it is pushed. **Quality gate:** a HIGH/CRITICAL vulnerability with a fix stops the build, so a vulnerable image is never pushed.
+6. **Smoke Test** - runs the new image and calls `/health` inside it. An image that does not start never reaches Docker Hub.
+7. **push** - `docker login` (Jenkins credential `dockerhub-creds`) + `docker push` of both tags.
+8. **Deploy (GitOps)** - clones the gitops repo (credential `github-creds`), renders
    the chart with `helm template` for the target environment and writes it to
    `systems/finance/<env>/docker-pj.yaml`. Commits and pushes only if the file changed.
+9. **Slack** - a message at the end of every build: green on success, red on failure
+   (webhook in the Jenkins credential `slack-webhook`, Secret text). If the credential is
+   missing the message is skipped and the build is not affected.
+
+### Security gates - why `--ignore-unfixed`
+
+- The gate blocks HIGH and CRITICAL vulnerabilities **that already have a fixed version**,
+  because those are the ones we can act on.
+- The `Dockerfile` runs `apt-get upgrade` and upgrades `pip`, so the image already contains
+  every available fix of its base image.
+- A vulnerability with no fix yet is still shown by Trivy, but it can't block every build
+  forever: there is nothing to upgrade to.
 
 ### Environments and promotion
 
@@ -89,7 +103,7 @@ containers: `jnlp` (git), `docker` (docker-in-docker: build/push), `trivy`
 Pipeline job `docker-pj`: *Pipeline script from SCM*, Git, branch `*/main`,
 script path `Jenkinsfile`. The Poll SCM trigger and the `ENV` parameter are
 defined in the `Jenkinsfile` itself (`properties`), so they are created on the
-first run. Credentials in Jenkins: `dockerhub-creds`, `github-creds`.
+first run. Credentials in Jenkins: `dockerhub-creds`, `github-creds`, `slack-webhook` (optional).
 
 ## Run it locally (no Docker)
 
@@ -129,6 +143,7 @@ without rebuilding the image.
 
 - **Port 8080**: above 1024, so the app runs as a non-root user. The Service
   exposes port 80 and forwards to 8080.
+- The Dockerfile starts with `apt-get upgrade` so the image includes the base OS security fixes (needed by the Trivy gate).
 - Tested on **minikube** (docker driver, WSL2). The cluster IP isn't reachable
   from WSL2, so Ingress checks use a port-forward to the ingress controller:
   ```bash
