@@ -20,8 +20,12 @@ WORKDIR /app
 # if you later change app.py but not requirements.txt, Docker reuses the
 # cached "pip install" layer instead of re-downloading Flask every build.
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip setuptools \
- && pip install --no-cache-dir -r requirements.txt
+# After the app's dependencies are installed, remove pip itself: the running
+# app never needs a package manager, and pip ships an old vendored copy of
+# setuptools (70.3.0, CVE-2025-47273) that Trivy's image scan flags as HIGH.
+# No package manager in the runtime image = smaller attack surface.
+RUN pip install --no-cache-dir -r requirements.txt \
+ && pip uninstall -y pip
 
 # Now copy the actual application code.
 COPY app.py .
