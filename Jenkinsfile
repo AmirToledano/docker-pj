@@ -65,8 +65,9 @@ podTemplate(containers: [
                 stage('FS Scan') {
                     container('trivy') {
                         echo "Running Trivy File System scan..."
-                        // Quality gate: fail on HIGH/CRITICAL vulnerabilities that have a fix
-                        sh "trivy fs --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ."
+                        // Quality gate: fail on HIGH/CRITICAL vulnerabilities that have a fix.
+                        // --timeout 15m: the first scan downloads the vulnerability DB (~140 MB).
+                        sh "trivy fs --timeout 15m --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ."
                     }
                 }
             },
@@ -89,7 +90,7 @@ podTemplate(containers: [
                 echo "Running Trivy Image scan..."
                 // Quality gate: a HIGH/CRITICAL vulnerability that has a fix stops the build here,
                 // so a vulnerable image is never pushed.
-                sh "trivy image --input image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1"
+                sh "trivy image --timeout 15m --input image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1"
             }
         }
 

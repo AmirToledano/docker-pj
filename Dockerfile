@@ -20,7 +20,7 @@ WORKDIR /app
 # if you later change app.py but not requirements.txt, Docker reuses the
 # cached "pip install" layer instead of re-downloading Flask every build.
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip \
+RUN pip install --no-cache-dir --upgrade pip setuptools \
  && pip install --no-cache-dir -r requirements.txt
 
 # Now copy the actual application code.
