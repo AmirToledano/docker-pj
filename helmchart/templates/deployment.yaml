@@ -34,11 +34,16 @@ spec:
               port: {{ .Values.service.targetPort }}
             initialDelaySeconds: 3
             periodSeconds: 5
+            # Default timeout is 1s. On a busy laptop the answer can take longer,
+            # Kubernetes then thinks the app is dead and restarts it (seen in Grafana).
+            timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /health
               port: {{ .Values.service.targetPort }}
             initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
