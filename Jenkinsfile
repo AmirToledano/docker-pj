@@ -1,5 +1,5 @@
 // docker-pj CI/CD:
-//   checkout -> version -> scan + build (parallel) -> image scan -> push to Docker Hub
+//   checkout -> version -> lint + scan + build (parallel) -> image scan -> push to Docker Hub
 //   -> render the Helm chart into the gitops repo: systems/<department>/<env>/<appname>.yaml
 // ArgoCD (gitops repo, ApplicationSet/systems-manifests.yaml) deploys that file to the cluster.
 
@@ -28,7 +28,8 @@ podTemplate(containers: [
       containerTemplate(name: 'jnlp', image: 'jenkins/inbound-agent', ttyEnabled: true),
       containerTemplate(name: 'docker', image: 'docker:27-dind', ttyEnabled: true, privileged: true),
       containerTemplate(name: 'trivy', image: 'aquasec/trivy:latest', command: 'cat', ttyEnabled: true),
-      containerTemplate(name: 'helm', image: 'alpine/helm:3.16.3', command: 'cat', ttyEnabled: true)
+      containerTemplate(name: 'helm', image: 'alpine/helm:3.16.3', command: 'cat', ttyEnabled: true),
+      containerTemplate(name: 'python', image: 'python:3.12-slim', command: 'cat', ttyEnabled: true)
   ])
   {
     node(POD_LABEL) {
@@ -68,6 +69,14 @@ podTemplate(containers: [
                         // Quality gate: fail on HIGH/CRITICAL vulnerabilities that have a fix.
                         // --timeout 15m: the first scan downloads the vulnerability DB (~140 MB).
                         sh "trivy fs --timeout 15m --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ."
+                    }
+                }
+            },
+            'Lint': {
+                stage('Lint') {
+                    container('python') {
+                        echo "Running flake8 on the Python code..."
+                        sh "pip install --quiet flake8 && flake8 --max-line-length 120 app.py"
                     }
                 }
             },
