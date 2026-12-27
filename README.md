@@ -73,6 +73,12 @@ time (`disableConcurrentBuilds`), so two builds never push to gitops together.
    (webhook in the Jenkins credential `slack-webhook`, Secret text). If the credential is
    missing the message is skipped and the build is not affected.
 
+### Slack notifications
+
+Every build sends a message to the #pipeline-alerts channel, green on success and red on failure.
+
+![Slack pipeline alerts](docs/slack-pipeline-alerts.png)
+
 ### Security gates - why `--ignore-unfixed`
 
 - The gate blocks HIGH and CRITICAL vulnerabilities **that already have a fixed version**,
